@@ -3,15 +3,16 @@ set -euo pipefail
 
 # --- Constants ---------------------------------------------------------------
 
-# Tax constants and taxes_cents are shared with epex_forecast.sh
-source "$(dirname "$0")/ecopower_constants.sh"
+# Pre-2027 taxes. The January tariff and rollover live in ecopower_tariff.jq.
+script_dir=$(dirname "$0")
+source "$script_dir/ecopower_constants.sh"
 
 BRUSSELS_TZ="Europe/Brussels"
 
 
 # --- Date strings for the nord pool API (Brussels local) --------------------------
 # Nord Pool endpoint wants a date=YYYY-MM-DD in local market convention.
-# We query "today" and "tomorrow" then filter strictly to today's local wall-clock.
+# We query "today" and "tomorrow" and convert delivery timestamps to Brussels wall-clock time.
 
 if date -v +1d >/dev/null 2>&1; then
   # BSD/macOS
@@ -38,14 +39,14 @@ json_tomorrow=$(
   curl --fail --silent "${API_BASE}?date=${tomorrow_local}&${Q_PARAMS}"
 )
 
-# Merge, normalize, filter to *today in Brussels*, and emit 3 payloads
+# Merge, normalize to Brussels time, and emit the three price series
 printf '%s\n%s\n' "$json_today" "$json_tomorrow" \
-| jq --slurp --argjson taxes "$taxes_cents" '
+| jq --slurp -L "$script_dir" --argjson taxes "$taxes_cents" '
+  include "ecopower_tariff";
+
   # Helpers ------------------------------------------------------------
   def to_local_str(ts):
     (ts | fromdateiso8601 | localtime | strftime("%Y-%m-%d %H:%M:%S"));
-  def local_date(ts):
-    (ts | fromdateiso8601 | localtime | strftime("%Y-%m-%d"));
   def eurmwh_to_ctkwh(p): (p / 10.0);
 
   # Slurp both docs, concatenate all quarter-hours
@@ -62,15 +63,13 @@ printf '%s\n%s\n' "$json_today" "$json_tomorrow" \
 
       consumption_data: (map({
         time:  to_local_str(.deliveryStart),
-        # Your original: (((amount * 0.00102) + 0.004) * 1.06 * 100) + taxes
         # Here, .entryPerArea.BE is €/MWh
-        price: ((((.entryPerArea.BE * 0.00102) + 0.004) * 1.06 * 100) + $taxes)
+        price: consumption_price(.entryPerArea.BE; to_local_str(.deliveryStart); $taxes)
       })),
 
       injection_data: (map({
         time:  to_local_str(.deliveryStart),
-        # Your original: (((amount * 0.00098) - 0.015) * 100)
-        price: (((.entryPerArea.BE * 0.00098) - 0.015) * 100)
+        price: injection_price(.entryPerArea.BE; to_local_str(.deliveryStart))
       }))
     }
 '
