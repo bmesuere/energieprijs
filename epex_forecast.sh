@@ -12,8 +12,9 @@ set -euo pipefail
 
 # --- Constants ---------------------------------------------------------------
 
-# Tax constants and taxes_cents are shared with ecopower_dynamisch.sh
-source "$(dirname "$0")/ecopower_constants.sh"
+# Pre-2027 taxes. The January tariff and rollover live in ecopower_tariff.jq.
+script_dir=$(dirname "$0")
+source "$script_dir/ecopower_constants.sh"
 
 # --- Fetch + transform -------------------------------------------------------
 
@@ -22,7 +23,9 @@ source "$(dirname "$0")/ecopower_constants.sh"
 API_URL="https://epexpredictor.batzill.com/prices?region=BE&unit=CT_PER_KWH&timezone=Europe/Brussels"
 
 curl --fail --silent "$API_URL" \
-| jq --argjson taxes "$taxes_cents" '
+| jq -L "$script_dir" --argjson taxes "$taxes_cents" '
+  include "ecopower_tariff";
+
   # "2026-08-13T21:30:00+02:00" -> "2026-08-13 21:30:00" (already local time)
   def to_local_str(ts): (ts | sub("T"; " ") | .[0:19]);
 
@@ -41,12 +44,12 @@ curl --fail --silent "$API_URL" \
 
       consumption_data: ($prices | map({
         time:  to_local_str(.startsAt),
-        price: (((( ct_to_eurmwh(.total) * 0.00102) + 0.004) * 1.06 * 100) + $taxes)
+        price: consumption_price(ct_to_eurmwh(.total); to_local_str(.startsAt); $taxes)
       })),
 
       injection_data: ($prices | map({
         time:  to_local_str(.startsAt),
-        price: (((ct_to_eurmwh(.total) * 0.00098) - 0.015) * 100)
+        price: injection_price(ct_to_eurmwh(.total); to_local_str(.startsAt))
       }))
     }
 '
